@@ -9,6 +9,12 @@
   var TICK_MS = 1000;
   var STATUS_ORDER = { attention: 0, busy: 1, idle: 2, stale: 3 };
   var STATUSES = ["attention", "busy", "idle", "stale"];
+  // Badge text and the honest limits of each source's status signal.
+  var SOURCES = {
+    cli: { badge: "cli", title: "Claude Code CLI — liveness checked against the live process; can report attention" },
+    app: { badge: "app", title: "Claude desktop app — activity timestamps only; cannot report attention" },
+    codex: { badge: "codex", title: "OpenAI Codex — turn state from the rollout; liveness is only whether Codex is running at all" }
+  };
 
   var boardEl = document.getElementById("board");
   var noticeEl = document.getElementById("notice");
@@ -203,11 +209,9 @@
     }
     // Source badge is always present: an app card's status dot is a weaker
     // signal than a cli card's, and the viewer has to be able to tell.
-    var src = el("span", "badge badge-" + (card.source === "cli" ? "cli" : "app"),
-      card.source === "cli" ? "cli" : "app");
-    src.title = card.source === "cli"
-      ? "Claude Code CLI — liveness checked against the live process; can report attention"
-      : "Claude desktop app — activity timestamps only; cannot report attention";
+    var source = SOURCES[card.source] || SOURCES.app;
+    var src = el("span", "badge badge-" + source.badge, source.badge);
+    src.title = source.title;
     badges.appendChild(src);
     head.appendChild(badges);
     root.appendChild(head);

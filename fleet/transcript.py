@@ -148,7 +148,9 @@ class TranscriptCache:
     def __init__(self):
         self._entries = {}
 
-    def facts_for(self, path):
+    def facts_for(self, path, parser=None):
+        """`parser` folds lines into facts; defaults to the Claude format."""
+        parser = parser or parse_lines
         try:
             stat = os.stat(path)
         except OSError:
@@ -193,5 +195,5 @@ class TranscriptCache:
         # malformed halves — lost tokens, lost last_tool, and a sub-agent
         # stuck on "running" forever if the torn record was its tool_result.
         # The trailing "" after the final newline is skipped by parse_lines.
-        parse_lines(text.split("\n"), entry.facts)
+        parser(text.split("\n"), entry.facts)
         return entry.facts

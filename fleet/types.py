@@ -34,12 +34,16 @@ class TranscriptFacts:
     git_branch: Optional[str] = None
     last_line_at: Optional[float] = None
     malformed_lines: int = 0
+    # Codex only. Codex runs every session inside one shared app-server
+    # daemon, so there is no per-session PID; whether a turn is still open is
+    # the best liveness signal its rollout offers. None for Claude sources.
+    turn_open: Optional[bool] = None
 
 
 @dataclass(frozen=True)
 class RawSession:
     id: str
-    source: str                    # "cli" | "app"
+    source: str                    # "cli" | "app" | "codex"
     name: str
     cwd: str
     transcript_path: Optional[str]
