@@ -11,7 +11,7 @@ import sys
 import traceback
 
 from .types import RawSession
-from .timeutil import ms_to_epoch
+from .timeutil import ms_to_epoch, iso_to_epoch
 
 DEFAULT_HOME = os.path.expanduser("~")
 DEFAULT_APP_SUPPORT = os.path.expanduser(
@@ -23,6 +23,7 @@ DEFAULT_APP_SUPPORT = os.path.expanduser(
 # variable after this module is imported still takes effect.
 HOME_ENV = "AGENT_FLEET_HOME"
 APP_SUPPORT_ENV = "AGENT_FLEET_APP_SUPPORT"
+CODEX_HOME_ENV = "AGENT_FLEET_CODEX_HOME"
 
 
 def _env_path(name, fallback):
@@ -242,10 +243,115 @@ class DesktopAdapter:
         )
 
 
-def discover_all(home=None, app_support=None):
+class CodexAdapter:
+    """OpenAI Codex rollouts: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl
+
+    Codex has no per-session registry and no per-session process — every
+    thread runs inside one shared app-server daemon — so discovery is a sweep
+    of recent rollouts, like the CLI adapter's orphan pass. Rollouts are
+    zstd-compressed (`.jsonl.zst`) once they go cold; only the plain `.jsonl`
+    ones are live enough to matter, and the standard library cannot read the
+    compressed ones anyway.
+
+    The root is AGENT_FLEET_CODEX_HOME if set, else `<home>/.codex` when the
+    dashboard's home is redirected, else Codex's own CODEX_HOME, else ~/.codex.
+    """
+
+    source = "codex"
+
+    def __init__(self, codex_home=None, home=None):
+        # An explicit home (a test, or AGENT_FLEET_HOME pointing at another
+        # machine's data) carries its .codex with it, ahead of CODEX_HOME.
+        home = home or (os.environ.get(HOME_ENV) or "").strip()
+        fallback = (
+            os.path.join(os.path.expanduser(home), ".codex") if home
+            else _env_path("CODEX_HOME", os.path.join(DEFAULT_HOME, ".codex"))
+        )
+        self.codex_home = codex_home or _env_path(CODEX_HOME_ENV, fallback)
+
+    def discover(self):
+        pattern = os.path.join(
+            self.codex_home, "sessions", "*", "*", "*", "rollout-*.jsonl")
+        cutoff = time.time() - ORPHAN_WINDOW
+        titles = None
+        out = []
+        for path in sorted(glob.glob(pattern)):
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                continue
+            if mtime < cutoff:
+                continue
+            meta = _rollout_meta(path)
+            session_id = meta.get("id") or _rollout_id(path)
+            if titles is None:
+                titles = self._thread_titles()
+            cwd = meta.get("cwd") or ""
+            out.append(
+                RawSession(
+                    id=session_id,
+                    source=self.source,
+                    name=titles.get(session_id) or _orphan_name(cwd, session_id),
+                    cwd=cwd,
+                    transcript_path=path,
+                    status_hint=None,       # derived from turn state instead
+                    pid=None,               # one shared daemon, not per session
+                    model=None,             # turn_context supplies it
+                    effort=None,
+                    started_at=iso_to_epoch(meta.get("timestamp")),
+                    last_activity_at=mtime,
+                )
+            )
+        return out
+
+    def _thread_titles(self):
+        """id -> thread_name from session_index.jsonl; later lines win (renames)."""
+        titles = {}
+        path = os.path.join(self.codex_home, "session_index.jsonl")
+        try:
+            with open(path, "r", errors="replace") as fh:
+                for line in fh:
+                    try:
+                        record = json.loads(line)
+                    except (ValueError, TypeError):
+                        continue
+                    if (isinstance(record, dict) and record.get("id")
+                            and record.get("thread_name")):
+                        titles[record["id"]] = record["thread_name"]
+        except OSError:
+            pass
+        return titles
+
+
+def _rollout_id(path):
+    """`rollout-2026-10-23T18-20-15-<uuid>.jsonl` -> `<uuid>` (last 5 dash groups)."""
+    stem = os.path.basename(path)[: -len(".jsonl")]
+    return "-".join(stem.split("-")[-5:])
+
+
+def _rollout_meta(path):
+    """The `session_meta` payload, which Codex writes as the first record.
+
+    That line embeds the full base instructions and can run to tens of KB,
+    so it is read whole rather than truncated.
+    """
+    try:
+        with open(path, "r", errors="replace") as fh:
+            record = json.loads(fh.readline())
+    except (OSError, ValueError, TypeError):
+        return {}
+    if isinstance(record, dict) and record.get("type") == "session_meta":
+        payload = record.get("payload")
+        if isinstance(payload, dict):
+            return payload
+    return {}
+
+
+def discover_all(home=None, app_support=None, codex_home=None):
     """Every session from every adapter. One failing adapter never kills the rest."""
     sessions = []
-    for adapter in (CliAdapter(home), DesktopAdapter(app_support)):
+    for adapter in (CliAdapter(home), DesktopAdapter(app_support),
+                    CodexAdapter(codex_home, home)):
         try:
             sessions.extend(adapter.discover())
         except Exception:

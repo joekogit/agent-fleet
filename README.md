@@ -1,8 +1,8 @@
 # Agent Fleet
 
 A read-only local dashboard that shows every running Claude agent — from both
-the Claude Code CLI and the native Claude desktop app — on one page in your
-browser.
+the Claude Code CLI and the native Claude desktop app — plus OpenAI Codex
+threads, on one page in your browser.
 
 ## What it does
 
@@ -57,6 +57,13 @@ Agent Fleet reads two places on disk, and only reads them — see
    for tokens, tool calls, git branch, and sub-agent activity.
 2. **Claude desktop app** — the session and transcript files under
    `~/Library/Application Support/Claude`.
+3. **OpenAI Codex** — rollouts under `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`,
+   titled from `~/.codex/session_index.jsonl`. Codex runs every thread inside
+   one shared daemon, so there is no per-thread process to check: status comes
+   from whether the rollout's last turn is still open, and every Codex card
+   goes `stale` when no `codex` process is running. Cold rollouts are
+   zstd-compressed (`.jsonl.zst`) and are skipped. Codex models have no entry
+   in the price table, so their cost shows as `—`.
 
 If one adapter fails to read a file (corrupt JSON, a session mid-write), that
 one session is skipped or shown with an error badge; it never blanks out the
@@ -70,6 +77,7 @@ Everything is optional; the defaults are the standard Claude locations.
 | --- | --- | --- |
 | `AGENT_FLEET_HOME` | `~` | The home directory the CLI adapter looks under, i.e. where it expects `.claude/`. Point this at a second Claude install or a copy of another machine's data. |
 | `AGENT_FLEET_APP_SUPPORT` | `~/Library/Application Support/Claude` | The desktop app's support directory. |
+| `AGENT_FLEET_CODEX_HOME` | `$CODEX_HOME`, else `~/.codex` | The Codex data directory. When `AGENT_FLEET_HOME` is set, defaults to `.codex/` under it instead. |
 | `PORT` | `8787` | Read by `install.sh` only. |
 
 Both paths are `~`-expanded, and an exported-but-empty value is treated as

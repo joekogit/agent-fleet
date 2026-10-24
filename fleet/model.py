@@ -8,10 +8,15 @@ from .types import AgentCard, TranscriptFacts
 from .transcript import TranscriptCache
 from .sources import discover_all
 from .prices import estimate_cost
+from .codex import parse_codex_lines
 
 STUCK_AFTER = 60.0        # busy + transcript silence past this => likely blocked
 SCOPE_WINDOW = 86400.0    # show live sessions plus anything active in 24h
 APP_BUSY_WINDOW = 60.0    # desktop has no heartbeat; recent activity == busy
+# A Codex turn left open this long is no longer believed to be waiting on
+# anyone: an interrupted daemon never writes the closing record.
+CODEX_ABANDONED_AFTER = 3600.0
+_CODEX_PROC_TTL = 10.0    # re-ask `pgrep` whether Codex runs at most this often
 
 # A live process whose start time is later than the session's own startedAt by
 # more than this cannot be the process that wrote the session file: the PID was
@@ -30,6 +35,35 @@ MAX_DONE_SHOWN = 10       # completed dispatches listed per card; the rest are c
 
 _proc_start_cache = {}    # pid -> (checked_at, start_epoch|None)
 _proc_start_lock = threading.Lock()
+
+_codex_running_cache = [None, -1e18]   # [running|None, monotonic when checked]
+_codex_running_lock = threading.Lock()
+
+
+def codex_running():
+    """Whether any `codex` process exists, or None if we cannot tell.
+
+    Codex runs every thread inside one shared app-server daemon, so this is
+    the closest thing to a liveness check it allows: it cannot say a given
+    thread is alive, only that none can be when nothing named `codex` runs.
+    """
+    stamp = time.monotonic()
+    with _codex_running_lock:
+        if stamp - _codex_running_cache[1] < _CODEX_PROC_TTL:
+            return _codex_running_cache[0]
+    try:
+        out = subprocess.run(
+            ["pgrep", "-x", "codex"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+        )
+        # 0 = found, 1 = none found; anything else is pgrep failing.
+        running = {0: True, 1: False}.get(out.returncode)
+    except (OSError, subprocess.SubprocessError):
+        running = None
+    with _codex_running_lock:
+        _codex_running_cache[0] = running
+        _codex_running_cache[1] = time.monotonic()
+    return running
 
 
 def _pid_alive(pid):
@@ -229,6 +263,9 @@ def classify(raw, facts, now, stuck_after=STUCK_AFTER):
             return "busy", "working"
         return "idle", "finished — ready when you are"
 
+    if raw.source == "codex":
+        return _classify_codex(raw, facts, now, stuck_after)
+
     # Desktop app: no PID, no heartbeat. Recency is all we have.
     age = now - (raw.last_activity_at or 0)
     if raw.last_activity_at is None:
@@ -238,6 +275,32 @@ def classify(raw, facts, now, stuck_after=STUCK_AFTER):
     if age <= SCOPE_WINDOW:
         return "idle", f"last active {_ago(age)} ago"
     return "stale", f"last active {_ago(age)} ago"
+
+
+def _classify_codex(raw, facts, now, stuck_after):
+    """Turn state from the rollout, gated on the Codex daemon existing at all.
+
+    A closed turn is `idle`, like a desktop thread: it can be resumed from the
+    Codex app at any time. An open turn that has gone quiet is most often a
+    pending approval or `request_user_input`, so it is hedged `attention` —
+    but only for an hour, since a daemon killed mid-turn never closes it.
+    `codex_running() is None` (cannot tell) fails open, as `_pid_was_reused`
+    does.
+    """
+    if codex_running() is False:
+        return "stale", "Codex isn't running"
+    last_write = facts.last_line_at if facts else None
+    silence = now - (last_write or raw.last_activity_at or now)
+    if facts and facts.turn_open:
+        if silence <= stuck_after:
+            return "busy", "working"
+        if silence <= CODEX_ABANDONED_AFTER:
+            return (
+                "attention",
+                f"likely waiting on input — quiet {_ago(silence)}",
+            )
+        return "stale", f"turn never finished — quiet {_ago(silence)}"
+    return "idle", f"finished {_ago(silence)} ago — ready when you are"
 
 
 def _running_subagents(facts):
@@ -335,9 +398,10 @@ def sort_cards(cards):
 class Collector:
     """Owns the transcript cache across polls. Build one, reuse it."""
 
-    def __init__(self, home=None, app_support=None):
+    def __init__(self, home=None, app_support=None, codex_home=None):
         self.home = home
         self.app_support = app_support
+        self.codex_home = codex_home
         self.cache = TranscriptCache()
         # snapshot() performs multi-step read-modify-write on self.cache's
         # shared mutable state (per-transcript offset/mtime/size). The server
@@ -353,17 +417,20 @@ class Collector:
         # its own separately-locked cache. The collector lock exists to guard
         # the incremental TranscriptCache; holding it across a directory walk
         # and N subprocess spawns would serialize every request behind them.
-        sessions = discover_all(self.home, self.app_support)
+        sessions = discover_all(self.home, self.app_support, self.codex_home)
         prewarm_proc_starts(
             [s.pid for s in sessions if s.source == "cli" and s.pid]
         )
+        if any(s.source == "codex" for s in sessions):
+            codex_running()                 # warm the cache outside the lock
 
         with self._lock:
             cards = []
             for raw in sessions:
                 try:
+                    parser = parse_codex_lines if raw.source == "codex" else None
                     facts = (
-                        self.cache.facts_for(raw.transcript_path)
+                        self.cache.facts_for(raw.transcript_path, parser)
                         if raw.transcript_path
                         else None
                     )
