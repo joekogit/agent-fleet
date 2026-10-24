@@ -96,6 +96,15 @@ class NormalizeModelTest(unittest.TestCase):
         self.assertIsNone(normalize_model(None))
 
 
+# The pricing page's footnoted exceptions to the standard 0.1x cache read.
+REDUCED_READ_MULTIPLIERS = {
+    "claude-fable-5-1": 0.025,
+    "claude-mythos-5-1": 0.025,
+    "claude-opus-5-5": 0.05,
+    "claude-sonnet-5-5": 0.05,
+}
+
+
 class ShippedRatesTest(unittest.TestCase):
     """Spot-check the published rates this table was transcribed from.
 
@@ -120,7 +129,8 @@ class ShippedRatesTest(unittest.TestCase):
             with self.subTest(model=name):
                 self.assertAlmostEqual(entry.cache_write_5m, entry.input * 1.25)
                 self.assertAlmostEqual(entry.cache_write_1h, entry.input * 2.0)
-                self.assertAlmostEqual(entry.cache_read, entry.input * 0.1)
+                read = REDUCED_READ_MULTIPLIERS.get(name, 0.1)
+                self.assertAlmostEqual(entry.cache_read, entry.input * read)
 
     def test_table_is_claude_only(self):
         """Guards the walked-back scope: no non-Anthropic model ids."""
@@ -137,3 +147,38 @@ class ShippedRatesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CurrentGenerationRatesTest(unittest.TestCase):
+    """Published per-MTok figures, 2026-10-24, one million of each kind."""
+
+    def cost(self, model, kind):
+        tokens = {"input": 0, "output": 0, "cache_creation": 0,
+                  "cache_creation_1h": 0, "cache_read": 0}
+        tokens[kind] = 1_000_000
+        if kind == "cache_creation_1h":
+            tokens["cache_creation"] = 1_000_000
+        return estimate_cost(model, tokens)
+
+    def assert_rates(self, model, inp, write_5m, write_1h, read, out):
+        self.assertAlmostEqual(self.cost(model, "input"), inp)
+        self.assertAlmostEqual(self.cost(model, "cache_creation"), write_5m)
+        self.assertAlmostEqual(self.cost(model, "cache_creation_1h"), write_1h)
+        self.assertAlmostEqual(self.cost(model, "cache_read"), read)
+        self.assertAlmostEqual(self.cost(model, "output"), out)
+
+    def test_fable_5_1_reads_cache_at_a_quarter_dollar(self):
+        self.assert_rates("claude-fable-5-1", 10, 12.5, 20, 0.25, 50)
+
+    def test_opus_5_5(self):
+        self.assert_rates("claude-opus-5-5", 4, 5, 8, 0.20, 20)
+
+    def test_sonnet_5_5(self):
+        self.assert_rates("claude-sonnet-5-5", 2, 2.5, 4, 0.10, 10)
+
+    def test_older_models_keep_the_tenth_read_multiplier(self):
+        self.assert_rates("claude-fable-5", 10, 12.5, 20, 1, 50)
+        self.assert_rates("claude-sonnet-5", 2, 2.5, 4, 0.20, 10)
+
+    def test_haiku_5_5_stays_unpriced(self):
+        self.assertIsNone(self.cost("claude-haiku-5-5", "input"))
