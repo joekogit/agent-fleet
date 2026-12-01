@@ -98,6 +98,8 @@ class NormalizeModelTest(unittest.TestCase):
 
 # The pricing page's footnoted exceptions to the standard 0.1x cache read.
 REDUCED_READ_MULTIPLIERS = {
+    "claude-fable-5-2": 0.025,
+    "claude-mythos-5-2": 0.025,
     "claude-fable-5-1": 0.025,
     "claude-mythos-5-1": 0.025,
     "claude-opus-5-5": 0.05,
@@ -150,7 +152,7 @@ if __name__ == "__main__":
 
 
 class CurrentGenerationRatesTest(unittest.TestCase):
-    """Published per-MTok figures, 2026-10-24, one million of each kind."""
+    """Published per-MTok figures, 2026-12-01, one million of each kind."""
 
     def cost(self, model, kind):
         tokens = {"input": 0, "output": 0, "cache_creation": 0,
@@ -166,6 +168,10 @@ class CurrentGenerationRatesTest(unittest.TestCase):
         self.assertAlmostEqual(self.cost(model, "cache_creation_1h"), write_1h)
         self.assertAlmostEqual(self.cost(model, "cache_read"), read)
         self.assertAlmostEqual(self.cost(model, "output"), out)
+
+    def test_fable_5_2_and_mythos_5_2(self):
+        self.assert_rates("claude-fable-5-2", 8, 10, 16, 0.20, 40)
+        self.assert_rates("claude-mythos-5-2", 8, 10, 16, 0.20, 40)
 
     def test_fable_5_1_reads_cache_at_a_quarter_dollar(self):
         self.assert_rates("claude-fable-5-1", 10, 12.5, 20, 0.25, 50)

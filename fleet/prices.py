@@ -4,7 +4,7 @@ Transcripts record token counts but no dollar amounts, so every cost this
 dashboard shows is an ESTIMATE derived from the table below.
 
 Rates below were taken from https://platform.claude.com/docs/en/about-claude/pricing
-on 2026-10-24, in US dollars per million tokens. **They go stale whenever
+on 2026-12-01, in US dollars per million tokens. **They go stale whenever
 pricing changes.** Re-check them against that page before trusting any figure
 the dashboard reports; nothing here can detect that they have drifted.
 
@@ -32,8 +32,8 @@ class ModelPrice:
 def _tiers(base, output, read=0.1):
     """Cache writes are fixed multiples of base input; reads vary by model.
 
-    Reads were a flat 0.1x until the 5.1/5.5 generation: Fable 5.1 and
-    Mythos 5.1 read at 0.025x, Opus 5.5 and Sonnet 5.5 at 0.05x. Assuming
+    Reads were a flat 0.1x until the 5.1/5.5 generation: Fable 5.2/5.1 and
+    Mythos 5.2/5.1 read at 0.025x, Opus 5.5 and Sonnet 5.5 at 0.05x. Assuming
     0.1x everywhere overprices those sessions' cache reads 2-4x, and cache
     reads are most of a long session's tokens.
     """
@@ -51,6 +51,8 @@ def _tiers(base, output, read=0.1):
 # and a session only carries summed totals, so any single figure here would
 # be wrong by up to 5x. Unpriced shows as "—", which is honest.
 PRICES = {
+    "claude-fable-5-2": _tiers(8.0, 40.0, read=0.025),
+    "claude-mythos-5-2": _tiers(8.0, 40.0, read=0.025),
     "claude-fable-5-1": _tiers(10.0, 50.0, read=0.025),
     "claude-mythos-5-1": _tiers(10.0, 50.0, read=0.025),
     "claude-fable-5": _tiers(10.0, 50.0),
